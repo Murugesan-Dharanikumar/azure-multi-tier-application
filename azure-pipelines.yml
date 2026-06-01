@@ -1,0 +1,200 @@
+trigger:
+  none
+
+pool:
+  name: DEVPOOL
+  demands:
+    - agent.name -equals Agent-1
+
+stages:
+
+# ==========================================
+# COMPILE STAGE
+# ==========================================
+- stage: compile
+  jobs:
+  - job: maven_compile
+    steps:
+
+    - script: |
+        echo "Using Java:"
+        java -version
+        echo "Setting JAVA_HOME"
+        echo "##vso[task.setvariable variable=JAVA_HOME]/usr/lib/jvm/java-17-openjdk-amd64"
+      displayName: Set JAVA_HOME
+
+    - task: Maven@4
+      inputs:
+        azureSubscription: 'ARM_SVC'
+        mavenPomFile: 'pom.xml'
+        goals: 'clean compile'
+        publishJUnitResults: true
+        testResultsFiles: '**/surefire-reports/TEST-*.xml'
+        javaHomeOption: 'Path'
+        jdkDirectory: '/usr/lib/jvm/java-17-openjdk-amd64'
+        mavenVersionOption: 'Default'
+        mavenAuthenticateFeed: false
+        effectivePomSkip: true
+        sonarQubeRunAnalysis: false
+
+
+# ==========================================
+# TEST STAGE
+# ==========================================
+- stage: test
+  jobs:
+  - job: maven_test
+    steps:
+
+    - task: Maven@4
+      inputs:
+        azureSubscription: 'ARM_SVC'
+        mavenPomFile: 'pom.xml'
+        goals: 'test'
+        publishJUnitResults: true
+        testResultsFiles: '**/surefire-reports/TEST-*.xml'
+        javaHomeOption: 'Path'
+        jdkDirectory: '/usr/lib/jvm/java-17-openjdk-amd64'
+        mavenVersionOption: 'Default'
+        mavenAuthenticateFeed: false
+        effectivePomSkip: true
+        sonarQubeRunAnalysis: false
+
+
+# ==========================================
+# TRIVY SCAN
+# ==========================================
+- stage: trivy_fs_scan
+  jobs:
+  - job: trivy_fs_scan
+    steps:
+    - script: trivy fs --format table -o fs.html .
+
+
+# ==========================================
+# SONARQUBE
+# ==========================================
+- stage: sonarqube
+  jobs:
+  - job: sonarqube_analysis
+    steps:
+
+    - task: Maven@4
+      inputs:
+        azureSubscription: 'ARM_SVC'
+        mavenPomFile: 'pom.xml'
+        goals: 'clean verify'
+        publishJUnitResults: true
+        testResultsFiles: '**/surefire-reports/TEST-*.xml'
+        javaHomeOption: 'JDKVersion'
+        mavenVersionOption: 'Default'
+        mavenAuthenticateFeed: false
+        effectivePomSkip: false
+        sonarQubeRunAnalysis: false
+
+    - task: SonarQubePrepare@8
+      inputs:
+        SonarQube: 'sonar-svc'
+        scannerMode: 'cli'
+        configMode: 'manual'
+        cliProjectKey: 'bankapp'
+        cliProjectName: 'bankapp'
+        cliSources: '.'
+        extraProperties: |
+          sonar.java.binaries=target/classes
+
+    - task: SonarQubeAnalyze@8
+      inputs:
+        jdkversion: 'JAVA_HOME_17_X64'
+
+
+# ==========================================
+# PUBLISH ARTIFACTS
+# ==========================================
+- stage: publish_artifacts
+  jobs:
+  - job: publish_artifacts
+    steps:
+
+    - task: MavenAuthenticate@0
+      inputs:
+        artifactsFeeds: 'devshack-maven'
+
+    - task: Maven@4
+      inputs:
+        azureSubscription: 'ARM_SVC'
+        mavenPomFile: 'pom.xml'
+        goals: 'clean deploy'
+        publishJUnitResults: true
+        testResultsFiles: '**/surefire-reports/TEST-*.xml'
+        javaHomeOption: 'Path'
+        jdkDirectory: '/usr/lib/jvm/java-17-openjdk-amd64'
+        mavenVersionOption: 'Default'
+        mavenAuthenticateFeed: false
+        effectivePomSkip: false
+        sonarQubeRunAnalysis: false
+# ==========================================
+# DOCKER BUILD IMAGE
+# ==========================================
+- stage: docker_build
+  displayName: 'Docker_Build'
+  jobs:
+    - job: docker_build
+      displayName: 'Docker_Build'
+      steps:
+        - task: CmdLine@2
+          inputs:
+            script: 'mvn package'
+        - task: Docker@2
+          inputs:
+            containerRegistry: 'docker-svc1'
+            repository: 'dev'
+            command: 'build'
+            Dockerfile: '**/Dockerfile'
+            tags: 'latest'
+
+# ==========================================
+# TRIVY IMAGE SCAN
+# ==========================================
+- stage: trivy_image_scan
+  displayName: 'Trivy Image Scan'
+  jobs:
+    - job: trivy_image_scan
+      displayName: 'Trivy Image Scan'
+      steps:
+        - task: CmdLine@2
+          inputs:
+            script: 'trivy image --format table -o image.html devopsshack.azurecr.io/dev:latest' 
+
+# ==========================================
+# DOCKER IMAGE PUBLISH
+# ==========================================
+- stage: docker_Publish
+  displayName: 'Docker_Publish'
+  jobs:
+    - job: docker_Publish
+      displayName: 'Docker_publish'
+      steps:
+        - task: Docker@2
+          inputs:
+            containerRegistry: 'docker-svc1'
+            repository: 'dev'
+            command: 'push'
+            tags: 'latest'
+
+# ==========================================
+# DOCKER IMAGE DEPLOY TO AKS
+# ==========================================
+- stage: deploy_to_aks
+  displayName: 'deploy_to_aks'
+  jobs:
+    - job: deploy_to_aks
+      displayName: 'deploy_to_aks'
+      steps:
+        - task: KubernetesManifest@1
+          inputs:
+            action: 'deploy'
+            connectionType: 'kubernetesServiceConnection'
+            kubernetesServiceConnection: 'k8-con'
+            namespace: 'default'
+            manifests: 'ds.yml'
